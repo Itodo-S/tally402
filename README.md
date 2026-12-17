@@ -1,5 +1,7 @@
 # tally402
 
+[![test](https://github.com/Itodo-S/tally402/actions/workflows/test.yml/badge.svg)](https://github.com/Itodo-S/tally402/actions/workflows/test.yml)
+
 **Don't trust your x402 facilitator. Check it.**
 
 If you sell an API over [x402](https://developers.stellar.org/docs/build/agentic-payments/x402) on Stellar, a

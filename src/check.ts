@@ -50,9 +50,8 @@ async function checkAccount(
   const ledger = ledgerFor(network)
   const view = await ledger.view(account, payments)
   const findings: Finding[] = []
-  for (const payment of payments) {
-    const judgement = judge(payment, view)
-    const cited = judgement.verdict === 'served_unpaid' ? payment.citedHash : null
+  for (const judgement of judge(payments, view)) {
+    const cited = judgement.verdict === 'served_unpaid' ? judgement.payment.citedHash : null
     findings.push({ ...judgement, citedStatus: cited === null ? null : await ledger.transactionStatus(cited) })
   }
 

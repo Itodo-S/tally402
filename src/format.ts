@@ -4,6 +4,7 @@ import { contractOf, stellarNetwork } from './networks.js'
 
 const HEADINGS: Readonly<Record<Verdict, string>> = {
   served_unpaid: 'SERVED, NEVER PAID',
+  served_again: 'PAID ONCE, SERVED MORE THAN ONCE',
   paid_not_served: 'PAID, NEVER SERVED',
   wrong_payment: 'PAID THE WRONG AMOUNT OR TOKEN',
   outcome_unknown: 'OUTCOME NOT RECORDED',
@@ -15,6 +16,7 @@ const HEADINGS: Readonly<Record<Verdict, string>> = {
 /** Verdicts worth a line each; the rest only need counting. */
 const DETAILED: readonly Verdict[] = [
   'served_unpaid',
+  'served_again',
   'paid_not_served',
   'wrong_payment',
   'outcome_unknown',
@@ -53,6 +55,8 @@ function explain({ verdict, payment, credit, citedStatus }: Finding): string {
   switch (verdict) {
     case 'served_unpaid':
       return `The facilitator reported success${cited(payment.citedHash, citedStatus)} The buyer's signature expired at ledger ${payment.expirationLedger}, so it can no longer be paid.`
+    case 'served_again':
+      return `Paid once, in ${credit?.txHash}, and served ${payment.timesServed} times.`
     case 'paid_not_served':
       return `The buyer was refused (${payment.failure ?? 'no reason given'}), but paid in ${credit?.txHash}. You owe them a refund or the response.`
     case 'wrong_payment':

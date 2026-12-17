@@ -117,6 +117,14 @@ describe('ordinary traffic', () => {
     expect(await verdicts()).toEqual(['settled'])
   })
 
+  it('notices one payment being accepted twice', async () => {
+    expect((await shop.buy(1n)).status).toBe(200)
+    expect((await shop.buy(1n)).status).toBe(200) // The facilitator should have refused the second.
+    ledger.pay(`${shop.payer}:1`)
+    const [report] = await check(log.events, () => ledger)
+    expect(report).toMatchObject({ ok: false, findings: [{ verdict: 'served_again', payment: { timesServed: 2 } }] })
+  })
+
   it('reports money that answers to no request', async () => {
     await shop.buy(1n)
     ledger.pay(`${shop.payer}:1`)

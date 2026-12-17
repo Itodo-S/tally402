@@ -142,7 +142,7 @@ describe('ordinary traffic', () => {
 })
 
 it('finds a buyer who paid up front for a request that then failed', async () => {
-  const upfront = await openShop(log, 'upfront')
+  const upfront = await openShop(log, { flow: 'upfront' })
   try {
     upfront.broken = true
     expect((await upfront.buy(1n)).status).toBe(500)

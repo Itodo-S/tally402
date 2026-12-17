@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { setDefaultAutoSelectFamilyAttemptTimeout } from 'node:net'
 import { parseArgs } from 'node:util'
 import { HorizonClient, HorizonError } from '@nostro-labs/nostro'
 import { check } from './check.js'
@@ -64,6 +65,9 @@ function explainError(error: unknown): string {
   }
   return error instanceof Error ? error.message : String(error)
 }
+
+// Node gives each address 250 ms to connect, which is less than a round trip from much of the world.
+setDefaultAutoSelectFamilyAttemptTimeout(2_000)
 
 try {
   process.exitCode = await main(process.argv.slice(2))

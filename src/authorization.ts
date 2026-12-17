@@ -19,12 +19,19 @@ export interface Authorization {
   readonly expirationLedger: number
 }
 
+/** A token transfer a transaction carries out. */
+export interface Transfer {
+  /** The token's contract address. */
+  readonly asset: string
+  readonly from: string
+  readonly to: string
+  readonly amount: bigint
+}
+
 /** Every token transfer authorised by a signed nonce in a transaction envelope. */
 export function authorizationsIn(envelopeXdr: string, network: StellarNetwork): Authorization[] {
-  const parsed = TransactionBuilder.fromXdr(envelopeXdr, network.passphrase)
-  const transaction = parsed instanceof FeeBumpTransaction ? parsed.innerTransaction : parsed
   const found: Authorization[] = []
-  for (const operation of transaction.operations) {
+  for (const operation of operationsIn(envelopeXdr, network)) {
     if (operation.type !== 'invokeHostFunction') continue
     for (const entry of operation.auth ?? []) {
       const credentials = addressCredentials(entry.credentials)
@@ -37,6 +44,23 @@ export function authorizationsIn(envelopeXdr: string, network: StellarNetwork): 
   return found
 }
 
+/**
+ * The transfer a transaction makes, when that is all it does.
+ *
+ * This reads the call itself, not the signatures attached to it, because a
+ * transaction can carry signatures for transfers it never makes.
+ */
+export function transferIn(envelopeXdr: string, network: StellarNetwork): Transfer | null {
+  const [operation, ...others] = operationsIn(envelopeXdr, network)
+  if (operation?.type !== 'invokeHostFunction' || others.length > 0) return null
+  if (operation.func.type !== 'hostFunctionTypeInvokeContract') return null
+  const { contractAddress, functionName, args } = operation.func.invokeContract
+  if (String(functionName) !== 'transfer' || args.length !== 3) return null
+  const [from, to, amount] = args.map((arg) => scValToNative(arg) as unknown)
+  if (typeof from !== 'string' || typeof to !== 'string' || typeof amount !== 'bigint') return null
+  return { asset: Address.fromScAddress(contractAddress).toString(), from, to, amount }
+}
+
 /** The authorisation inside an x402 `exact` payment payload for Stellar. */
 export function readPayment(payload: Readonly<Record<string, unknown>>, network: StellarNetwork): Authorization {
   const { transaction } = payload
@@ -45,6 +69,11 @@ export function readPayment(payload: Readonly<Record<string, unknown>>, network:
   if (authorization === undefined) throw new Error('the payment has no signed token transfer')
   if (others.length > 0) throw new Error('the payment has more than one signed token transfer')
   return authorization
+}
+
+function operationsIn(envelopeXdr: string, network: StellarNetwork) {
+  const parsed = TransactionBuilder.fromXdr(envelopeXdr, network.passphrase)
+  return (parsed instanceof FeeBumpTransaction ? parsed.innerTransaction : parsed).operations
 }
 
 function addressCredentials(credentials: xdr.SorobanCredentials): xdr.SorobanAddressCredentials | null {

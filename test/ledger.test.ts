@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs'
-import { HorizonClient } from '@nostro-labs/nostro'
-import { expect, it } from 'vitest'
-import { authorizationsIn, readPayment } from '../src/authorization.ts'
+import { HorizonClient, type HorizonClientOptions } from '@nostro-labs/nostro'
+import { describe, expect, it } from 'vitest'
+import { authorizationsIn, readPayment, transferIn } from '../src/authorization.ts'
 import { check } from '../src/check.ts'
+import { HorizonConfirmer } from '../src/confirm.ts'
 import { formatReport } from '../src/format.ts'
 import { HorizonLedger } from '../src/ledger.ts'
 import type { PaymentEvent } from '../src/log.ts'
@@ -23,9 +24,10 @@ function fixture(name: string): Record<string, { status: number; body: { envelop
   return JSON.parse(readFileSync(new URL(`./fixtures/${name}.json`, import.meta.url), 'utf8'))
 }
 
-function replay(answers = recorded): HorizonLedger {
+/** A Horizon that only knows what was recorded. */
+function horizon(answers: typeof recorded): HorizonClientOptions {
   const url = 'https://horizon.test'
-  const client = new HorizonClient({
+  return {
     url,
     retries: 0,
     fetch: async (input) => {
@@ -34,8 +36,11 @@ function replay(answers = recorded): HorizonLedger {
       if (answer === undefined) throw new Error(`not recorded: ${path}`)
       return Response.json(answer.body, { status: answer.status })
     },
-  })
-  return new HorizonLedger({ network: testnet, client })
+  }
+}
+
+function replay(answers = recorded): HorizonLedger {
+  return new HorizonLedger({ network: testnet, client: new HorizonClient(horizon(answers)) })
 }
 
 function bought(nonce: string, outcome: 'settled' | 'failed', txHash: string | null): PaymentEvent[] {
@@ -73,11 +78,15 @@ it('finds the right transaction when the facilitator names none, or the wrong on
  * A real testnet transaction that pays 0.01 XLM once and carries two of the
  * buyer's signatures. The network used one, ignored the other, and recorded both.
  */
+const DOUBLE = {
+  answers: fixture('horizon-two-signatures'),
+  tx: '26023f11b36e2dd1d1b148ff390157d4fdc1320f81a5729bdb8ced238f3a6cf1',
+  payer: 'GBB4G6BKPNIJNDOR24L3IJTHVOBVYZ4YWOWNDXMEVOTLDJBKBKN3SL2X',
+  payTo: 'GBV3GAZIDWQOI5PHF5KRHWUUONFCRSV65Q3OSYN2NGBWXDW6H655ZHBO',
+}
+
 it('lets one payment answer for one sale, though its transaction carries two signatures', async () => {
-  const tx = '26023f11b36e2dd1d1b148ff390157d4fdc1320f81a5729bdb8ced238f3a6cf1'
-  const payer = 'GBB4G6BKPNIJNDOR24L3IJTHVOBVYZ4YWOWNDXMEVOTLDJBKBKN3SL2X'
-  const payTo = 'GBV3GAZIDWQOI5PHF5KRHWUUONFCRSV65Q3OSYN2NGBWXDW6H655ZHBO'
-  const answers = fixture('horizon-two-signatures')
+  const { answers, tx, payer, payTo } = DOUBLE
   const ids = authorizationsIn(answers[`/transactions/${tx}`]!.body.envelope_xdr, testnet).map(({ id }) => id)
   expect(ids).toEqual([`${payer}:7670984744529927887`, `${payer}:12348835086119516`])
 
@@ -128,4 +137,56 @@ it('derives the USDC contracts x402 uses', async () => {
   expect(contractOf(testnet.usdc, testnet)).toBe(USDC_TESTNET_ADDRESS)
   const pubnet = stellarNetwork('stellar:pubnet')
   expect(contractOf(pubnet.usdc, pubnet)).toBe(USDC_PUBNET_ADDRESS)
+})
+
+describe('confirming a payment while the buyer waits', () => {
+  const confirmer = new HorizonConfirmer(testnet, horizon(recorded))
+  const first = { id: `${PAYER}:${FIRST.nonce}`, payer: PAYER, payTo: SELLER, asset: XLM, amount: 100_000n }
+  const found = { txHash: FIRST.tx, ledger: 6291937 }
+
+  it('finds it by its hash, with no hash, and with the wrong hash', async () => {
+    for (const hash of [FIRST.tx, null, SECOND.tx, 'f'.repeat(64), 'not a hash']) {
+      expect(await confirmer.find(first, hash)).toEqual(found)
+    }
+  })
+
+  it.each([
+    ['another request', { id: `${PAYER}:1` }],
+    ['a higher price', { amount: 100_001n }],
+    ['another seller', { payTo: PAYER }],
+    ['another token', { asset: contractOf(testnet.usdc, testnet) }],
+  ])('does not accept it for %s', async (_, change) => {
+    expect(await confirmer.find({ ...first, ...change }, FIRST.tx)).toBeNull()
+  })
+
+  it('does not accept a transaction that failed', async () => {
+    const key = `/transactions/${FIRST.tx}`
+    const list = `/accounts/${PAYER}/transactions?order=desc&limit=50`
+    const failed = { ...recorded[key]!.body, successful: false }
+    const answers = {
+      [key]: { status: 200, body: failed },
+      [list]: { status: 200, body: { _embedded: { records: [failed] } } },
+    } as unknown as typeof recorded
+    expect(await new HorizonConfirmer(testnet, horizon(answers)).find(first, FIRST.tx)).toBeNull()
+  })
+
+  it('does not accept a transaction carrying two signatures for either of them', async () => {
+    const { answers, tx, payer, payTo } = DOUBLE
+    const list = `/accounts/${payer}/transactions?order=desc&limit=50`
+    const records = [answers[`/transactions/${tx}`]!.body]
+    const all = { ...answers, [list]: { status: 200, body: { _embedded: { records } } } } as unknown as typeof recorded
+    const envelope = records[0]!.envelope_xdr
+    expect(transferIn(envelope, testnet)).toEqual({ asset: XLM, from: payer, to: payTo, amount: 100_000n })
+    for (const { id } of authorizationsIn(envelope, testnet)) {
+      const payment = { id, payer, payTo, asset: XLM, amount: 100_000n }
+      expect(await new HorizonConfirmer(testnet, horizon(all)).find(payment, tx)).toBeNull()
+    }
+  })
+
+  it('says so when Horizon cannot answer, instead of calling it unpaid', async () => {
+    const broken = new HorizonConfirmer(testnet, { ...horizon({}), fetch: async () => new Response('', { status: 503 }) })
+    await expect(broken.find(first, FIRST.tx)).rejects.toThrow()
+    await expect(broken.ping()).rejects.toThrow()
+    await expect(confirmer.ping()).resolves.toBeUndefined()
+  })
 })

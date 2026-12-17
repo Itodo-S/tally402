@@ -8,6 +8,7 @@ import { paymentMiddleware, x402ResourceServer } from '@x402/express'
 import { ExactStellarScheme } from '@x402/stellar/exact/server'
 import express from 'express'
 import type { Credit, LedgerView } from '../src/judge.ts'
+import type { Confirmation, Confirmer, ExpectedPayment } from '../src/confirm.ts'
 import type { LedgerReader, TransactionStatus } from '../src/ledger.ts'
 import type { PaymentLog } from '../src/log.ts'
 import { contractOf, stellarNetwork } from '../src/networks.ts'
@@ -65,20 +66,34 @@ export function signedTransfer(options: {
 
 export type SettleReply = Omit<SettleResponse, 'network'> | 'hang up'
 
+export interface Answer {
+  readonly status: number
+  readonly body: string
+  /** Why x402 says the payment failed, if it does. */
+  readonly reason?: string
+}
+
 export interface Shop {
   readonly seller: string
   readonly payer: string
   /** How the facilitator answers the next settlement. */
   reply: SettleReply
   settlements: number
+  /** Runs when the facilitator is asked to settle, before it answers. */
+  onSettle: () => void
+  /** How many times the API itself ran. */
+  calls: number
   /** Make the API itself fail after the payment is verified. */
   broken: boolean
-  buy(nonce: bigint): Promise<{ status: number; body: string }>
+  buy(nonce: bigint): Promise<Answer>
   close(): void
 }
 
 /** A paid API behind x402's own middleware, with a facilitator that says whatever the test tells it to. */
-export async function openShop(log: PaymentLog, flow?: 'upfront'): Promise<Shop> {
+export async function openShop(
+  log: PaymentLog,
+  { flow, attach = record }: { flow?: 'upfront'; attach?: typeof record } = {},
+): Promise<Shop> {
   const seller = Keypair.random().publicKey()
   const payer = Keypair.random().publicKey()
 
@@ -90,6 +105,7 @@ export async function openShop(log: PaymentLog, flow?: 'upfront'): Promise<Shop>
   facilitator.post('/verify', (_req, res) => void res.json({ isValid: true, payer }))
   facilitator.post('/settle', (_req, res) => {
     shop.settlements++
+    shop.onSettle()
     if (shop.reply === 'hang up') res.destroy()
     else res.json({ ...shop.reply, network: NETWORK })
   })
@@ -97,14 +113,18 @@ export async function openShop(log: PaymentLog, flow?: 'upfront'): Promise<Shop>
 
   const resourceServer = new x402ResourceServer(new HTTPFacilitatorClient({ url: urlOf(facilitatorServer) }))
   resourceServer.register(NETWORK, new ExactStellarScheme())
-  record(resourceServer, log)
+  attach(resourceServer, log)
 
   const api = express()
   const price = { asset: XLM, amount: PRICE.toString() }
   const extra = flow === undefined ? {} : { paymentFlow: flow }
   const accepts = { scheme: 'exact', price, network: NETWORK, payTo: seller, extra } as const
   api.use(paymentMiddleware({ 'GET /data': { accepts } }, resourceServer))
-  api.get('/data', (_req, res) => void (shop.broken ? res.status(500).send('broken') : res.send('paid content')))
+  api.get('/data', (_req, res) => {
+    shop.calls++
+    if (shop.broken) res.status(500).send('broken')
+    else res.send('paid content')
+  })
   const apiServer = await listen(api)
 
   const shop: Shop = {
@@ -112,6 +132,8 @@ export async function openShop(log: PaymentLog, flow?: 'upfront'): Promise<Shop>
     payer,
     reply: { success: true, transaction: 'a'.repeat(64), payer },
     settlements: 0,
+    onSettle: () => {},
+    calls: 0,
     broken: false,
     async buy(nonce) {
       const url = `${urlOf(apiServer)}/data`
@@ -125,7 +147,10 @@ export async function openShop(log: PaymentLog, flow?: 'upfront'): Promise<Shop>
         payload: { transaction },
       })
       const response = await fetch(url, { headers: { 'PAYMENT-SIGNATURE': header } })
-      return { status: response.status, body: await response.text() }
+      const result = response.headers.get('PAYMENT-RESPONSE')
+      const { errorReason } = result === null ? {} : JSON.parse(Buffer.from(result, 'base64').toString())
+      const answer = { status: response.status, body: await response.text() }
+      return errorReason === undefined ? answer : { ...answer, reason: errorReason }
     },
     close() {
       apiServer.close()
@@ -136,7 +161,11 @@ export async function openShop(log: PaymentLog, flow?: 'upfront'): Promise<Shop>
 }
 
 /** A ledger holding exactly what a test puts on it. */
-export class FakeLedger implements LedgerReader {
+export class FakeLedger implements LedgerReader, Confirmer {
+  /** Make every read fail, as when Horizon is down. */
+  down = false
+  /** Make this many lookups stall and then fail, as on a bad connection. */
+  stalls = 0
   credits: Credit[] = []
   statuses = new Map<string, TransactionStatus>()
   tip = EXPIRES + 100
@@ -158,6 +187,20 @@ export class FakeLedger implements LedgerReader {
 
   async view(): Promise<LedgerView> {
     return { tip: this.tip, credits: this.credits, readableAssets: new Set([XLM]) }
+  }
+
+  async find({ id }: ExpectedPayment): Promise<Confirmation | null> {
+    await this.ping()
+    if (this.stalls > 0) {
+      this.stalls--
+      await new Promise((resolve) => setTimeout(resolve, 40))
+      throw new Error('the lookup timed out')
+    }
+    return this.credits.find((credit) => credit.authorizationIds.includes(id)) ?? null
+  }
+
+  async ping(): Promise<void> {
+    if (this.down) throw new Error('the ledger cannot be read')
   }
 
   async transactionStatus(hash: string): Promise<TransactionStatus> {

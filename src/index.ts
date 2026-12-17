@@ -1,5 +1,5 @@
 export { check, type Finding, type Report } from './check.js'
-export { HorizonConfirmer, type Confirmation, type Confirmer, type ExpectedPayment } from './confirm.js'
+export { HorizonConfirmer, type HorizonConfirmerOptions, type Confirmation, type Confirmer, type ExpectedPayment } from './confirm.js'
 export { formatReport } from './format.js'
 export type { GuardOptions, Refusal } from './guard.js'
 export { PROBLEMS, type Credit, type Judgement, type LedgerView, type Payment, type Verdict } from './judge.js'

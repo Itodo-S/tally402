@@ -183,6 +183,24 @@ describe('confirming a payment while the buyer waits', () => {
     }
   })
 
+  // Seen live: a lookup stalled, and the buyer waited ten seconds for a payment already on the ledger.
+  it('asks again beside a request that stalls', async () => {
+    const real = horizon(recorded)
+    let requests = 0
+    const stallsOnce: typeof fetch = (...request) => (++requests === 1 ? new Promise(() => {}) : real.fetch!(...request))
+    const slow = new HorizonConfirmer(testnet, { ...real, fetch: stallsOnce, slowMs: 20 })
+    expect(await slow.find(first, FIRST.tx)).toEqual(found)
+    expect(requests).toBe(2)
+  })
+
+  it('does not send extra requests to a Horizon that refuses them', async () => {
+    let requests = 0
+    const busy = async () => (requests++, new Response('', { status: 429 }))
+    const refused = new HorizonConfirmer(testnet, { ...horizon({}), fetch: busy, slowMs: 20 })
+    await expect(refused.find(first, FIRST.tx)).rejects.toThrow()
+    expect(requests).toBe(1)
+  })
+
   it('says so when Horizon cannot answer, instead of calling it unpaid', async () => {
     const broken = new HorizonConfirmer(testnet, { ...horizon({}), fetch: async () => new Response('', { status: 503 }) })
     await expect(broken.find(first, FIRST.tx)).rejects.toThrow()

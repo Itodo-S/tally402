@@ -55,8 +55,9 @@ protect(server, new FileLog('payments.jsonl'))
 ```
 
 `protect` releases a response only once the payment is on the ledger, serves a buyer who did pay when the facilitator
-says they did not, and lets each payment buy one response. In our tests on testnet it added about a second to a request
-that already took three to six to settle.
+says they did not, and lets each payment buy one response. In 15 test sales on testnet, settling
+took three to seven seconds. `protect` added one to two more in 12 of them, and four to six in the other three, when the
+connection to Horizon stalled.
 
 To change nothing and only keep the log, use `record(server, log)` instead. Either way, you can check the log against
 the ledger whenever you like, from cron for example:

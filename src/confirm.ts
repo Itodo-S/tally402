@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises'
 import { HorizonClient, HorizonError, type HorizonClientOptions } from '@nostro-labs/nostro'
 import { authorizationsIn, transferIn } from './authorization.js'
 import type { StellarNetwork } from './networks.js'
@@ -38,16 +39,25 @@ interface TransactionRecord {
 
 /** How many of the buyer's latest transactions to search when the facilitator's hash is no help. */
 const RECENT = 50
+/** How many copies of one request may be waiting at once. */
+const COPIES = 3
+
+export interface HorizonConfirmerOptions extends Partial<HorizonClientOptions> {
+  /** When a request has not been answered for this long, send another beside it. Default 1.5 seconds. */
+  readonly slowMs?: number
+}
 
 export class HorizonConfirmer implements Confirmer {
   private readonly client: HorizonClient
+  private readonly slowMs: number
 
   constructor(
     private readonly network: StellarNetwork,
-    options: Partial<HorizonClientOptions> = {},
+    { slowMs = 1_500, ...options }: HorizonConfirmerOptions = {},
   ) {
-    // A buyer is waiting. Give up on a stalled request quickly, and leave asking again to the caller.
-    this.client = new HorizonClient({ url: network.horizonUrl, timeoutMs: 2_500, retries: 0, ...options })
+    this.slowMs = slowMs
+    // A buyer is waiting, so give up early and leave asking again to the caller.
+    this.client = new HorizonClient({ url: network.horizonUrl, timeoutMs: 4_000, retries: 0, ...options })
   }
 
   async find(payment: ExpectedPayment, citedHash: string | null): Promise<Confirmation | null> {
@@ -58,7 +68,7 @@ export class HorizonConfirmer implements Confirmer {
   }
 
   async ping(): Promise<void> {
-    await this.client.get('/')
+    await this.get('/')
   }
 
   /**
@@ -84,20 +94,33 @@ export class HorizonConfirmer implements Confirmer {
 
   private async transaction(hash: string): Promise<TransactionRecord | null> {
     if (!/^[0-9a-f]{64}$/i.test(hash)) return null
-    return this.client.get<TransactionRecord>(`/transactions/${hash}`).catch(nullIfMissing)
+    return this.get<TransactionRecord>(`/transactions/${hash}`)
   }
 
   private async recentTransactions({ payer, payTo }: ExpectedPayment): Promise<readonly TransactionRecord[]> {
     // Horizon lists transactions for classic accounts only. The buyer's list is usually the quieter one.
     const account = [payer, payTo].find((address) => address.startsWith('G'))
     if (account === undefined) return []
-    const page = await this.client
-      .get<{ _embedded: { records: TransactionRecord[] } }>(`/accounts/${account}/transactions`, {
-        order: 'desc',
-        limit: RECENT,
-      })
-      .catch(nullIfMissing)
+    const page = await this.get<{ _embedded: { records: TransactionRecord[] } }>(`/accounts/${account}/transactions`, {
+      order: 'desc',
+      limit: RECENT,
+    })
     return page?._embedded.records ?? []
+  }
+
+  /**
+   * `null` when Horizon has no such thing. The first answer wins: a stalled
+   * connection must not keep a buyer waiting while a new one would work.
+   */
+  private async get<T>(path: string, query?: Record<string, string | number>): Promise<T | null> {
+    const request = () => this.client.get<T>(path, query).catch(nullIfMissing)
+    const asked = [request()]
+    while (asked.length < COPIES) {
+      const answered = Promise.any(asked).then(() => true)
+      if (await Promise.race([answered, sleep(this.slowMs, false, { ref: false })])) break
+      asked.push(request())
+    }
+    return Promise.any(asked)
   }
 }
 

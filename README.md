@@ -40,6 +40,10 @@ shops, for real testnet XLM, through a facilitator that cheats on three of them:
 | settles it, then reports a failure | **paid, never served** | served |
 | settles nothing and says so | refused | refused |
 
+To sell for Circle's testnet USDC instead, run `npm run demo -- --usdc`. The first time, it gives you an address and
+waits while you ask [Circle's faucet](https://faucet.circle.com) for some, which is free. It keeps that buyer's testnet
+key in `demo/.usdc-buyer`, which git ignores, so later runs start straight away.
+
 Honest payments go through the public `x402.org` facilitator; set `FACILITATOR_URL` to use another. `npm test` runs the
 tests, which need no network.
 
@@ -102,10 +106,12 @@ evidence. If the log cannot be written, the payment is refused and the buyer kee
 
 Payments to the protected shop, made by the demo on 2026-12-17:
 
-| What the facilitator said | What happened | Transaction |
-|---|---|---|
-| Success | Paid, served | [`b6bca2a5…`](https://stellar.expert/explorer/testnet/tx/b6bca2a5da02751732b5da074e14f97206d4f63fdd328beb3451fc24830d8cad) |
-| Failure, no transaction named | Paid, served anyway | [`65ae04e8…`](https://stellar.expert/explorer/testnet/tx/65ae04e8e9fc70e3b45aab4b95f709b8b570101c296f139c1c004b044d8dcac4) |
+| Paid in | What the facilitator said | What happened | Transaction |
+|---|---|---|---|
+| USDC | Success | Paid, served | [`e24b78dc…`](https://stellar.expert/explorer/testnet/tx/e24b78dcb96e30efc0ffd4ebcab45349014431d097db3d18e8a769d186bff076) |
+| USDC | Failure, no transaction named | Paid, served anyway | [`4c4e4e2a…`](https://stellar.expert/explorer/testnet/tx/4c4e4e2ab95faceb136ac954947263f6675ed103241681a3ad1910cd0e732c43) |
+| XLM | Success | Paid, served | [`b6bca2a5…`](https://stellar.expert/explorer/testnet/tx/b6bca2a5da02751732b5da074e14f97206d4f63fdd328beb3451fc24830d8cad) |
+| XLM | Failure, no transaction named | Paid, served anyway | [`65ae04e8…`](https://stellar.expert/explorer/testnet/tx/65ae04e8e9fc70e3b45aab4b95f709b8b570101c296f139c1c004b044d8dcac4) |
 
 The cheating is staged: [`demo/shady-facilitator.ts`](demo/shady-facilitator.ts) does it on purpose. We have not
 measured how often real facilitators get this wrong.
@@ -115,8 +121,6 @@ measured how often real facilitators get this wrong.
 - **Only x402's `exact` scheme.** MPP charges and payment channels are not read.
 - **Only classic assets paid to `G...` accounts.** XLM and USDC are read by default; add others with `--asset`. Payments
   in other contract tokens, or to contract accounts, are reported as "cannot be checked", never as unpaid.
-- **USDC is not tested live.** The demo pays in XLM, which needs no faucet. The USDC contract addresses are checked
-  against x402's own.
 - **Mainnet is supported in the code but has not been tried.**
 - **Each `check` reads the account's whole history again.** That is fine for a new account and slow for a busy one.
 - **`protect` remembers used payments in one process.** If several processes sell the same thing, or one restarts, a

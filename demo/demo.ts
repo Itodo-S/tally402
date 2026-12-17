@@ -5,6 +5,10 @@
  *
  * Nothing to configure: it makes throwaway testnet accounts, funds them from
  * Friendbot, and forgets their keys when it exits.
+ *
+ * With `--usdc` it sells for Circle's testnet USDC instead. Only Circle hands
+ * that out, so the first run waits for you to ask their faucet for some, and
+ * keeps the buyer's testnet key in `demo/.usdc-buyer` for the next run.
  */
 import { mkdtemp } from 'node:fs/promises'
 import type { Server } from 'node:http'
@@ -12,8 +16,8 @@ import { setDefaultAutoSelectFamilyAttemptTimeout } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
 import { HorizonClient } from '@nostro-labs/nostro'
-import { Keypair } from '@stellar/stellar-sdk'
 import { x402Client, x402HTTPClient } from '@x402/core/client'
 import { HTTPFacilitatorClient } from '@x402/core/server'
 import { paymentMiddleware, x402ResourceServer } from '@x402/express'
@@ -22,11 +26,15 @@ import { ExactStellarScheme as BuyerScheme } from '@x402/stellar/exact/client'
 import { ExactStellarScheme as SellerScheme } from '@x402/stellar/exact/server'
 import express from 'express'
 import { check, FileLog, formatReport, HorizonLedger, protect, readLog, record, stellarNetwork } from '../dist/index.js'
+import { Accounts } from './accounts.ts'
 import { retry, startShadyFacilitator, type Behaviour } from './shady-facilitator.ts'
 
 const NETWORK = 'stellar:testnet'
+const IN_USDC = process.argv.includes('--usdc')
 const XLM = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC'
-const PRICE = { asset: XLM, amount: '100000' } // 0.01 XLM
+const XLM_PRICE = { asset: XLM, amount: '100000' } // 0.01 XLM
+const PRICE = IN_USDC ? '$0.01' : XLM_PRICE // x402 charges dollars in USDC.
+const ENOUGH_USDC = 0.1
 const REAL_FACILITATOR = process.env['FACILITATOR_URL'] ?? 'https://www.x402.org/facilitator'
 const SALES: readonly (readonly [Behaviour, string])[] = [
   ['honest', 'facilitator settles it and says so'],
@@ -56,10 +64,10 @@ const SHOPS = [
 
 const network = stellarNetwork(NETWORK)
 const horizon = new HorizonClient({ url: network.horizonUrl, retries: 8 })
+const accounts = new Accounts(network, horizon, IN_USDC ? network.usdc : 'native')
 
-console.log('Creating throwaway testnet accounts…')
-const buyer = Keypair.random()
-await fund(buyer.publicKey())
+console.log('Creating testnet accounts…')
+const buyer = IN_USDC ? await openUsdcBuyer() : await accounts.open()
 const facilitator = await startShadyFacilitator(REAL_FACILITATOR)
 const folder = await mkdtemp(join(tmpdir(), 'tally402-demo-'))
 
@@ -111,8 +119,7 @@ async function sellThrough({ name, title, attach }: (typeof SHOPS)[number]) {
 
 /** An ordinary paid API. `attach` is the only line tally402 adds to it. */
 async function openShop(log: FileLog, attach: typeof record) {
-  const seller = Keypair.random().publicKey()
-  await fund(seller)
+  const seller = (await accounts.open()).publicKey()
   const resourceServer = new x402ResourceServer(new HTTPFacilitatorClient({ url: facilitator.url }))
   resourceServer.register(NETWORK, new SellerScheme())
   attach(resourceServer, log)
@@ -131,7 +138,10 @@ async function openShop(log: FileLog, attach: typeof record) {
 
 function buyerFor(url: string): () => Promise<number> {
   const client = new x402Client().register(NETWORK, new BuyerScheme(createEd25519Signer(buyer.secret(), NETWORK)))
-  client.setSpendControls({ allowedAssets: [{ network: NETWORK, asset: XLM, maxAmountPerPayment: PRICE.amount }] })
+  // x402 buyers pay in USDC unless told otherwise.
+  if (!IN_USDC) {
+    client.setSpendControls({ allowedAssets: [{ network: NETWORK, asset: XLM, maxAmountPerPayment: XLM_PRICE.amount }] })
+  }
   const http = new x402HTTPClient(client)
   return async () => {
     const offer = await fetch(url)
@@ -141,13 +151,20 @@ function buyerFor(url: string): () => Promise<number> {
   }
 }
 
-async function fund(account: string): Promise<void> {
-  for (let attempt = 1; ; attempt++) {
-    const response = await fetch(`https://friendbot.stellar.org?addr=${account}`).catch(() => null)
-    if (response?.ok) return
-    if (attempt === 5) throw new Error('Friendbot would not fund a testnet account; try again in a minute')
-    await sleep(2_000 * attempt)
-  }
+async function openUsdcBuyer() {
+  const account = await accounts.openSaved(fileURLToPath(new URL('.usdc-buyer', import.meta.url)))
+  const hasEnough = async () => ((await accounts.balance(account.publicKey())) ?? 0) >= ENOUGH_USDC
+  if (await hasEnough()) return account
+
+  console.log(`
+The buyer needs some testnet USDC. It is free:
+  1. Open https://faucet.circle.com
+  2. Choose USDC and Stellar Testnet
+  3. Send it to ${account.publicKey()}
+
+Waiting for it to arrive…`)
+  while (!(await hasEnough().catch(() => false))) await sleep(5_000)
+  return account
 }
 
 async function latestLedger(): Promise<number> {

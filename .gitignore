@@ -2,3 +2,4 @@ node_modules/
 dist/
 *.jsonl
 .env
+demo/.usdc-buyer

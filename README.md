@@ -3,16 +3,17 @@
 **Don't trust your x402 facilitator. Check it.**
 
 If you sell an API over [x402](https://developers.stellar.org/docs/build/agentic-payments/x402) on Stellar, a
-facilitator takes the payment for you and tells your server whether it worked. Your server believes it. tally402
-records what your server was told, reads what really happened from the Stellar ledger, and shows you where the two
-disagree.
+facilitator takes the payment for you and tells your server whether it worked. Your server believes it. tally402 looks
+at the Stellar ledger instead.
 
-It answers two questions x402's standard middleware does not:
+It closes two gaps in x402's standard middleware:
 
-- **Did I serve something I was never paid for?** If the facilitator reports success, the middleware hands over the
+- **Serving something you were never paid for.** If the facilitator reports success, the middleware hands over the
   content. Nothing checks that the transaction exists.
-- **Did someone pay me and get nothing?** If the facilitator reports a failure, or never answers, the buyer is refused.
-  The payment may have gone through anyway.
+- **Taking a payment and serving nothing.** If the facilitator reports a failure, or never answers, the buyer is
+  refused. The payment may have gone through anyway.
+
+You can use it to **prevent** both as they happen, or only to **check** afterwards.
 
 It is for anyone charging for an API, an MCP tool or data with x402 on Stellar, and most of all for anyone using a
 facilitator they do not run themselves.
@@ -26,31 +27,37 @@ npm install
 npm run demo
 ```
 
-The demo takes about two minutes. It creates throwaway testnet accounts and sells five API calls for real testnet XLM,
-through a facilitator that cheats on three of them. Then it checks the ledger:
+The demo takes about three minutes. It creates throwaway testnet accounts and sells the same five API calls in two
+shops, for real testnet XLM, through a facilitator that cheats on three of them:
 
-```
-    2  SERVED, NEVER PAID
-    1  PAID, NEVER SERVED
-    1  refused, not charged
-    1  served and paid
-```
+| The facilitator | Shop 1 only watches | Shop 2 is protected |
+|---|---|---|
+| settles it and says so | served | served |
+| settles nothing, and makes up a transaction | **served, never paid** | refused |
+| settles nothing, and names another sale's transaction | **served, never paid** | refused |
+| settles it, then reports a failure | **paid, never served** | served |
+| settles nothing and says so | refused | refused |
 
 Honest payments go through the public `x402.org` facilitator; set `FACILITATOR_URL` to use another. `npm test` runs the
 tests, which need no network.
 
 ## Use it in your API
 
-One line records every payment:
+One line, next to your x402 server:
 
 ```ts
-import { FileLog, record } from 'tally402'
+import { FileLog, protect } from 'tally402'
 
 const server = new x402ResourceServer(facilitator).register('stellar:pubnet', new ExactStellarScheme())
-record(server, new FileLog('payments.jsonl'))
+protect(server, new FileLog('payments.jsonl'))
 ```
 
-Then check the log whenever you like, from cron for example:
+`protect` releases a response only once the payment is on the ledger, serves a buyer who did pay when the facilitator
+says they did not, and lets each payment buy one response. In our tests on testnet it added about a second to a request
+that already took three to six to settle.
+
+To change nothing and only keep the log, use `record(server, log)` instead. Either way, you can check the log against
+the ledger whenever you like, from cron for example:
 
 ```sh
 npx tally402 check payments.jsonl
@@ -61,12 +68,26 @@ Add `--json` for the full report.
 
 tally402 is not on npm yet. For now, run `npm run build` here and use `node dist/cli.js check payments.jsonl`.
 
+### When the ledger cannot be read
+
+`protect` confirms payments through Horizon. If Horizon stops answering, it refuses new payments *before* any money
+moves, and starts again when Horizon is back. A buyer caught in the middle may have paid and been refused;
+`tally402 check` lists them. `horizonUrl` lets you use your own Horizon server.
+
+Node gives each address 250 ms to connect, which is too short if your server is far from Horizon. If you see connection
+errors, call `setDefaultAutoSelectFamilyAttemptTimeout(2_000)` from `node:net` when your server starts.
+
 ## How it knows
 
 **It matches on what the buyer signed, not on the transaction hash.** An x402 payment on Stellar is a token transfer the
 buyer authorises with a one-time nonce. The network refuses to use a nonce twice, and the facilitator cannot change it
 without breaking the signature. The same nonce is in the request your server received and in the transaction on the
 ledger. So a hash that is missing, invented or borrowed from another sale makes no difference.
+
+**One payment answers for one sale.** The network accepts a transaction carrying signatures it does not use, so a
+facilitator could attach the buyer's signature for a second sale to a single payment.
+[We tried it](https://stellar.expert/explorer/testnet/tx/26023f11b36e2dd1d1b148ff390157d4fdc1320f81a5729bdb8ced238f3a6cf1):
+one payment, two signatures, accepted. `protect` refuses such a transaction, and `check` counts it once.
 
 **"Never paid" is a fact, not a timeout.** Each signature names the last ledger it is valid in. Once the ledger has been
 read past that point, the payment can no longer happen. Until then the answer is "too early to say".
@@ -76,12 +97,12 @@ evidence. If the log cannot be written, the payment is refused and the buyer kee
 
 ## Seen on testnet
 
-Made by the demo on 2026-12-17:
+Payments to the protected shop, made by the demo on 2026-12-17:
 
 | What the facilitator said | What happened | Transaction |
 |---|---|---|
-| Success | Paid | [`598510bf…`](https://stellar.expert/explorer/testnet/tx/598510bf2a6abbc48cf911cf284b05f26892693cd9f5b34d08da7677da008407) |
-| Failure, no transaction named | Paid, buyer refused | [`2951ea37…`](https://stellar.expert/explorer/testnet/tx/2951ea376576cda94ecaf74331f726af14790236121504d71c36d04502a2ef15) |
+| Success | Paid, served | [`b6bca2a5…`](https://stellar.expert/explorer/testnet/tx/b6bca2a5da02751732b5da074e14f97206d4f63fdd328beb3451fc24830d8cad) |
+| Failure, no transaction named | Paid, served anyway | [`65ae04e8…`](https://stellar.expert/explorer/testnet/tx/65ae04e8e9fc70e3b45aab4b95f709b8b570101c296f139c1c004b044d8dcac4) |
 
 The cheating is staged: [`demo/shady-facilitator.ts`](demo/shady-facilitator.ts) does it on purpose. We have not
 measured how often real facilitators get this wrong.
@@ -94,9 +115,10 @@ measured how often real facilitators get this wrong.
 - **USDC is not tested live.** The demo pays in XLM, which needs no faucet. The USDC contract addresses are checked
   against x402's own.
 - **Mainnet is supported in the code but has not been tried.**
-- **Each run reads the account's whole history again.** That is fine for a new account and slow for a busy one.
-- **It reports; it does not act.** It sends no refunds, and it does not hold back a response until the payment is
-  confirmed.
+- **Each `check` reads the account's whole history again.** That is fine for a new account and slow for a busy one.
+- **`protect` remembers used payments in one process.** If several processes sell the same thing, or one restarts, a
+  dishonest facilitator could get a payment accepted twice. `check` finds it.
+- **It sends no refunds.** It tells you who is owed one.
 
 ## Prior work
 

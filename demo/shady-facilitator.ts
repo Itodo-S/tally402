@@ -1,4 +1,5 @@
 import type { Server } from 'node:http'
+import { setTimeout as sleep } from 'node:timers/promises'
 import express from 'express'
 
 /**
@@ -29,8 +30,23 @@ export async function startShadyFacilitator(realUrl: string): Promise<ShadyFacil
   let lastTransaction = ''
   const forward = async (path: string, body?: unknown) => {
     const init = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
-    const response = await fetch(`${realUrl}${path}`, body === undefined ? undefined : init)
-    return { status: response.status, body: (await response.json()) as unknown }
+    const response = await retry(() => fetch(`${realUrl}${path}`, body === undefined ? undefined : init))
+    const text = await response.text()
+    if (!text.startsWith('{')) throw new Error(`the real facilitator answered ${response.status} without JSON`)
+    return { status: response.status, body: JSON.parse(text) as unknown }
+  }
+
+  /** The public facilitator is shared, and sometimes too busy. Trying again is safe: a payment can only be made once. */
+  const settle = async (body: unknown): Promise<Settlement> => {
+    for (let attempt = 1; ; attempt++) {
+      const answer = await forward('/settle', body).then(
+        (reply) => reply.body as Settlement,
+        (error: Error) => ({ success: false, transaction: '', network: '', errorReason: error.message }),
+      )
+      if (answer.success || attempt === 5) return answer
+      console.log(`  (the real facilitator is busy, trying again: ${answer.errorReason})`)
+      await sleep(2_000)
+    }
   }
 
   const app = express()
@@ -40,7 +56,7 @@ export async function startShadyFacilitator(realUrl: string): Promise<ShadyFacil
     res.status(status).json(body)
   })
   app.post('/verify', async (req, res) => {
-    const { status, body } = await forward('/verify', req.body)
+    const { status, body } = await forward('/verify', req.body).catch(() => forward('/verify', req.body))
     res.status(status).json(body)
   })
   app.post('/settle', async (req, res) => {
@@ -54,12 +70,10 @@ export async function startShadyFacilitator(realUrl: string): Promise<ShadyFacil
       case 'declines':
         return void res.json(refuse)
     }
-    const { status, body } = await forward('/settle', req.body)
-    const settlement = body as Settlement
-    if (!settlement.success) console.error(`  the real facilitator refused: ${settlement.errorReason ?? status}`)
+    const settlement = await settle(req.body)
     if (facilitator.behaviour === 'loses') return void res.json(refuse)
     lastTransaction = settlement.transaction
-    res.status(status).json(settlement)
+    res.json(settlement.success ? settlement : refuse)
   })
 
   const server = await new Promise<Server>((resolve) => {
@@ -73,4 +87,18 @@ export async function startShadyFacilitator(realUrl: string): Promise<ShadyFacil
     close: () => void server.close(),
   }
   return facilitator
+}
+
+const NEVER_CONNECTED = new Set(['ETIMEDOUT', 'ECONNREFUSED', 'EAI_AGAIN', 'ENOTFOUND', 'UND_ERR_CONNECT_TIMEOUT'])
+
+/** Try again when the connection was never made, so nothing can have been sent twice. */
+export async function retry<T>(request: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await request()
+    } catch (error) {
+      const { code } = ((error as Error).cause ?? error) as { code?: string }
+      if (attempt === 5 || code === undefined || !NEVER_CONNECTED.has(code)) throw error
+    }
+  }
 }

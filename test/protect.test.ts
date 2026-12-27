@@ -1,9 +1,12 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { check } from '../src/check.ts'
 import { Guard } from '../src/guard.ts'
-import { MemoryLog } from '../src/log.ts'
+import { FileLog, MemoryLog, type PaymentEvent, type PaymentLog } from '../src/log.ts'
 import { protect } from '../src/record.ts'
-import { FakeLedger, openShop, PRICE, XLM, type Shop } from './helpers.ts'
+import { EXPIRES, FakeLedger, NETWORK, openShop, PRICE, XLM, type Shop } from './helpers.ts'
 
 /** The same shop and the same cheating as gaps.test.ts, with `protect` in place of `record`. */
 const FAST = { confirmMs: 150, recoverMs: 30, intervalMs: 10 }
@@ -169,4 +172,70 @@ it('refuses a payment too old to remember, rather than risk selling it twice', a
   expect(await guard.confirm(payment(2), null)).toMatchObject({ release: true }) // Payment 1 is forgotten here.
   expect(await guard.confirm(payment(1), null)).toMatchObject({ release: false, reason: 'tally402_payment_already_used' })
   expect(await guard.confirm(payment(3), null)).toMatchObject({ release: true })
+})
+
+describe('after a restart', () => {
+  /** The same shop, opened again on `to` as if its server had restarted. */
+  const reopen = (to: PaymentLog) =>
+    openShop(to, {
+      seller: shop.seller,
+      payer: shop.payer,
+      attach: (server, log) => protect(server, log, { ...FAST, confirmerFor: () => ledger }),
+    })
+
+  it('still refuses a payment that was already used', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'tally402-'))
+    const path = join(folder, 'payments.jsonl')
+    try {
+      const before = new FileLog(path)
+      shop.close()
+      shop = await reopen(before)
+      shop.onSettle = () => ledger.credits.length === 0 && pay(1)
+      expect(await shop.buy(1n)).toEqual(SERVED)
+      await before.close()
+      shop.close()
+
+      const after = new FileLog(path)
+      shop = await reopen(after)
+      expect(await shop.buy(1n)).toMatchObject({ status: 402, reason: 'tally402_payment_already_used' })
+      shop.onSettle = () => pay(2)
+      expect(await shop.buy(2n)).toEqual(SERVED) // New payments are taken as before.
+      await after.close()
+      expect((await after.read()).filter((event) => event.type === 'settled')).toEqual([
+        expect.objectContaining({ ledger: EXPIRES - 10 }),
+        expect.objectContaining({ ledger: EXPIRES - 10 }),
+      ])
+    } finally {
+      await rm(folder, { recursive: true, force: true })
+    }
+  })
+
+  it('reads logs written before ledgers were recorded', async () => {
+    const id = `${shop.payer}:1`
+    const at = new Date().toISOString()
+    const old = new MemoryLog()
+    old.events.push(
+      { type: 'attempt', id, at, network: NETWORK, payTo: shop.seller, asset: XLM, amount: PRICE.toString(), resource: null, expirationLedger: EXPIRES },
+      { type: 'settled', id, at, txHash: 'b'.repeat(64) },
+    )
+    shop.close()
+    shop = await reopen(old)
+    pay(1)
+    expect(await shop.buy(1n)).toMatchObject({ status: 402, reason: 'tally402_payment_already_used' })
+  })
+
+  it('takes no payment while it cannot tell which were used', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const unreadable: PaymentLog = {
+      append: async () => {},
+      read: async (): Promise<PaymentEvent[]> => Promise.reject(new Error('line 7 of the payment log is not JSON')),
+    }
+    shop.close()
+    shop = await reopen(unreadable)
+    shop.onSettle = () => pay(1)
+    expect((await shop.buy(1n)).status).toBe(402)
+    expect(shop.settlements).toBe(0)
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('could not be read'))
+    error.mockRestore()
+  })
 })

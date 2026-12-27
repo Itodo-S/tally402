@@ -101,6 +101,13 @@ export class Guard {
     }
   }
 
+  /** Mark a payment as used before this process started, from the log. */
+  remember(id: string, ledger: number): void {
+    this.used.set(id, ledger)
+    this.newest = Math.max(this.newest, ledger)
+    this.forgetOld()
+  }
+
   /** Spend a payment. Nothing here waits, so two requests cannot both spend the same one. */
   private use(id: string, payment: Confirmation): Decision {
     if (this.used.has(id) || payment.ledger < this.newest - MEMORY_LEDGERS) {
@@ -108,10 +115,15 @@ export class Guard {
     }
     this.used.set(id, payment.ledger)
     this.newest = Math.max(this.newest, payment.ledger)
+    this.forgetOld()
+    return { release: true, payment }
+  }
+
+  /** Oldest first. A payment remembered out of order is only kept a little longer, never forgotten early. */
+  private forgetOld(): void {
     for (const [old, ledger] of this.used) {
       if (ledger >= this.newest - MEMORY_LEDGERS) break
       this.used.delete(old)
     }
-    return { release: true, payment }
   }
 }

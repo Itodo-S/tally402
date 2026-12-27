@@ -126,8 +126,9 @@ measured how often real facilitators get this wrong.
   in other contract tokens, or to contract accounts, are reported as "cannot be checked", never as unpaid.
 - **Mainnet is supported in the code but has not been tried.**
 - **Each `check` reads the account's whole history again.** That is fine for a new account and slow for a busy one.
-- **`protect` remembers used payments in one process.** If several processes sell the same thing, or one restarts, a
-  dishonest facilitator could get a payment accepted twice. `check` finds it.
+- **Servers do not share what they know.** `protect` reads the payments already used back from its log when it starts,
+  so a restart forgets nothing. But if several servers sell the same thing, each keeps its own log, and a dishonest
+  facilitator could get one payment accepted by two of them. `check` finds it.
 - **It sends no refunds.** It tells you who is owed one.
 
 ## Prior work

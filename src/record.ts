@@ -2,7 +2,7 @@ import { AfterSettleAbortError, type x402ResourceServer } from '@x402/core/serve
 import { readPayment } from './authorization.js'
 import { HorizonConfirmer, type Confirmer, type ExpectedPayment } from './confirm.js'
 import { Guard, type GuardOptions } from './guard.js'
-import type { PaymentEvent, PaymentLog } from './log.js'
+import type { AttemptEvent, PaymentEvent, PaymentLog } from './log.js'
 import { isKnownNetwork, stellarNetwork } from './networks.js'
 
 type Hooks = Pick<
@@ -40,23 +40,46 @@ export function record(server: Hooks, log: PaymentLog): void {
  * - A buyer the facilitator turns away is served after all if they did pay.
  * - One payment buys one response.
  *
- * Payments already used are remembered by this process only. If several
- * processes sell the same thing, `tally402 check` still finds a payment that
- * was accepted by two of them.
+ * Payments already used are read back from `log` on start, so a restart does
+ * not forget them. Until that is done, no payment is settled; if the log cannot
+ * be read, none is. Several processes selling the same thing do not see each
+ * other's payments, but `tally402 check` finds one accepted by two of them.
  */
 export function protect(server: Hooks, log: PaymentLog, options: ProtectOptions = {}): void {
   const { horizonUrl } = options
   const client = horizonUrl === undefined ? {} : { url: horizonUrl }
   const confirmerFor = options.confirmerFor ?? ((name) => new HorizonConfirmer(stellarNetwork(name), client))
   const guards = new Map<string, Guard>()
-  attach(server, log, (network) => {
+  const guardFor = (network: string) => {
     const guard = guards.get(network) ?? new Guard(confirmerFor(network), options)
     guards.set(network, guard)
     return guard
-  })
+  }
+  const remembered = rememberUsed(log, guardFor)
+  remembered.catch(() =>
+    console.error('tally402: the payment log could not be read, so no payment will be taken until it can be'),
+  )
+  attach(server, log, guardFor, remembered)
 }
 
-function attach(server: Hooks, log: PaymentLog, guardFor: (network: string) => Guard | null): void {
+/** Tell each network's guard which payments the log says were used. */
+async function rememberUsed(log: PaymentLog, guardFor: (network: string) => Guard): Promise<void> {
+  const attempts = new Map<string, AttemptEvent>()
+  for (const event of (await log.read?.()) ?? []) {
+    if (event.type === 'attempt') attempts.set(event.id, event)
+    const attempt = attempts.get(event.id)
+    if (event.type !== 'settled' || attempt === undefined || !isKnownNetwork(attempt.network)) continue
+    // Older logs do not say which ledger. The signature's last ledger comes after it, so it is a safe stand-in.
+    guardFor(attempt.network).remember(event.id, event.ledger ?? attempt.expirationLedger)
+  }
+}
+
+function attach(
+  server: Hooks,
+  log: PaymentLog,
+  guardFor: (network: string) => Guard | null,
+  ready: Promise<void> = Promise.resolve(),
+): void {
   const now = () => new Date().toISOString()
   /** Record an outcome already decided. The buyer's answer must not change because a disk is full. */
   const note = (event: PaymentEvent) =>
@@ -66,6 +89,7 @@ function attach(server: Hooks, log: PaymentLog, guardFor: (network: string) => G
     if (!isRecorded(context)) return
     const { requirements, paymentPayload } = context
     const { id, expirationLedger } = authorizationOf(context)
+    await ready // Throwing here means "do not settle": the buyer keeps their money.
     const guard = guardFor(requirements.network)
     if (guard !== null && !(await guard.ready())) {
       return { abort: true, reason: 'tally402_ledger_unavailable' }
@@ -92,7 +116,11 @@ function attach(server: Hooks, log: PaymentLog, guardFor: (network: string) => G
       await note({ type: 'failed', id, at: now(), txHash, reason: decision.reason })
       throw new AfterSettleAbortError(decision.reason)
     }
-    await note({ type: 'settled', id, at: now(), txHash: decision?.payment.txHash ?? txHash })
+    await note(
+      decision === undefined
+        ? { type: 'settled', id, at: now(), txHash }
+        : { type: 'settled', id, at: now(), txHash: decision.payment.txHash, ledger: decision.payment.ledger },
+    )
   })
 
   server.onSettleFailure(async (context) => {
@@ -102,8 +130,8 @@ function attach(server: Hooks, log: PaymentLog, guardFor: (network: string) => G
     const txHash = context.result?.transaction || null
     const decision = await guardFor(network)?.recover(expectedPayment(context), txHash)
     if (decision?.release) {
-      const { txHash: found } = decision.payment
-      await note({ type: 'settled', id, at: now(), txHash: found })
+      const { txHash: found, ledger } = decision.payment
+      await note({ type: 'settled', id, at: now(), txHash: found, ledger })
       return { recovered: true, result: { success: true, transaction: found, network, payer } }
     }
     const reason = context.result?.errorReason ?? context.error.name

@@ -92,10 +92,13 @@ export interface Shop {
 /** A paid API behind x402's own middleware, with a facilitator that says whatever the test tells it to. */
 export async function openShop(
   log: PaymentLog,
-  { flow, attach = record }: { flow?: 'upfront'; attach?: typeof record } = {},
+  {
+    flow,
+    attach = record,
+    seller = Keypair.random().publicKey(),
+    payer = Keypair.random().publicKey(),
+  }: { flow?: 'upfront'; attach?: typeof record; seller?: string; payer?: string } = {},
 ): Promise<Shop> {
-  const seller = Keypair.random().publicKey()
-  const payer = Keypair.random().publicKey()
 
   const facilitator = express()
   facilitator.get('/supported', (_req, res) => {

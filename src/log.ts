@@ -33,6 +33,8 @@ export interface AttemptEvent extends EventBase {
 export interface SettledEvent extends EventBase {
   readonly type: 'settled'
   readonly txHash: string | null
+  /** The ledger the payment was found in, when `protect` looked it up. */
+  readonly ledger?: number
 }
 
 /** The facilitator said it did not settle, or never answered. The buyer was refused. */
@@ -51,6 +53,8 @@ export interface UndeliveredEvent extends EventBase {
 export interface PaymentLog {
   /** Resolves once the event is safely stored. */
   append(event: PaymentEvent): Promise<void>
+  /** Everything stored so far. `protect` reads it once, to remember which payments were already used. */
+  read?(): Promise<readonly PaymentEvent[]>
 }
 
 export class MemoryLog implements PaymentLog {
@@ -58,6 +62,10 @@ export class MemoryLog implements PaymentLog {
 
   async append(event: PaymentEvent): Promise<void> {
     this.events.push(event)
+  }
+
+  async read(): Promise<readonly PaymentEvent[]> {
+    return [...this.events]
   }
 }
 
@@ -80,6 +88,15 @@ export class FileLog implements PaymentLog {
     })
     this.last = write.catch(() => {}) // One failed write must not fail the next.
     return write
+  }
+
+  /** Everything written so far. A log that does not exist yet is empty. */
+  async read(): Promise<readonly PaymentEvent[]> {
+    await this.last
+    return readLog(this.path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return []
+      throw error
+    })
   }
 
   async close(): Promise<void> {

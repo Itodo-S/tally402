@@ -49,7 +49,11 @@ tests, which need no network.
 
 ## Use it in your API
 
-One line, next to your x402 server:
+```sh
+npm install tally402
+```
+
+Then one line, next to your x402 server:
 
 ```ts
 import { FileLog, protect } from 'tally402'
@@ -73,7 +77,6 @@ npx tally402 check payments.jsonl
 It exits with 0 when every payment is accounted for, 1 when one needs attention, and 2 when the check could not run.
 Add `--json` for the full report.
 
-tally402 is not on npm yet. For now, run `npm run build` here and use `node dist/cli.js check payments.jsonl`.
 
 ### When the ledger cannot be read
 
@@ -113,7 +116,7 @@ Payments to the protected shop, made by the demo on 2026-12-17:
 | XLM | Success | Paid, served | [`b6bca2a5…`](https://stellar.expert/explorer/testnet/tx/b6bca2a5da02751732b5da074e14f97206d4f63fdd328beb3451fc24830d8cad) |
 | XLM | Failure, no transaction named | Paid, served anyway | [`65ae04e8…`](https://stellar.expert/explorer/testnet/tx/65ae04e8e9fc70e3b45aab4b95f709b8b570101c296f139c1c004b044d8dcac4) |
 
-The cheating is staged: [`demo/shady-facilitator.ts`](demo/shady-facilitator.ts) does it on purpose. We have not
+The cheating is staged: [`demo/shady-facilitator.ts`](https://github.com/Itodo-S/tally402/blob/main/demo/shady-facilitator.ts) does it on purpose. We have not
 measured how often real facilitators get this wrong.
 
 ## What it does not do yet

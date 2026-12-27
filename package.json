@@ -1,8 +1,26 @@
 {
   "name": "tally402",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Checks every x402 payment your facilitator reported against what actually settled on Stellar.",
   "license": "Apache-2.0",
+  "author": "Itodo-S",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Itodo-S/tally402.git"
+  },
+  "homepage": "https://github.com/Itodo-S/tally402#readme",
+  "bugs": {
+    "url": "https://github.com/Itodo-S/tally402/issues"
+  },
+  "keywords": [
+    "x402",
+    "stellar",
+    "payments",
+    "facilitator",
+    "soroban",
+    "usdc",
+    "reconciliation"
+  ],
   "type": "module",
   "engines": {
     "node": ">=22.12.0"
@@ -17,13 +35,15 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "!dist/**/*.map"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "npm run build && tsc -p tsconfig.json",
     "test": "vitest run",
-    "demo": "npm run build && node --experimental-strip-types --disable-warning=ExperimentalWarning demo/demo.ts"
+    "demo": "npm run build && node --experimental-strip-types --disable-warning=ExperimentalWarning demo/demo.ts",
+    "prepublishOnly": "npm run typecheck && npm test"
   },
   "dependencies": {
     "@nostro-labs/nostro": "^0.1.0",

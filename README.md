@@ -1,5 +1,7 @@
 # tally402
 
+![tally402 logo](https://raw.githubusercontent.com/Itodo-S/tally402/main/brand/banner.png)
+
 [![test](https://github.com/Itodo-S/tally402/actions/workflows/test.yml/badge.svg)](https://github.com/Itodo-S/tally402/actions/workflows/test.yml)
 
 **Don't trust your x402 facilitator. Check it.**

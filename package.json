@@ -1,6 +1,6 @@
 {
   "name": "tally402",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Checks every x402 payment your facilitator reported against what actually settled on Stellar.",
   "license": "Apache-2.0",
   "author": "Itodo-S",
@@ -36,7 +36,10 @@
   },
   "files": [
     "dist",
-    "!dist/**/*.map"
+    "!dist/**/*.map",
+    "brand/*.svg",
+    "brand/avatar.png",
+    "brand/banner.png"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

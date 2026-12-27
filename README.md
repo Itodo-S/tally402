@@ -24,9 +24,11 @@ facilitator they do not run themselves.
 
 ## How to run
 
-You need Node 22.12 or later. There are no keys or environment variables to set.
+You need Node 22.12 or later and an internet connection. There are no keys or environment variables to set.
 
 ```sh
+git clone https://github.com/Itodo-S/tally402
+cd tally402
 npm install
 npm run demo
 ```
